@@ -28,8 +28,12 @@ const {
   extractYouTubeVideoId,
   fetchYouTubeVideoDetailsByUrlOrId,
   fetchYouTubeVideosByIds,
+  listChannelLongFormEntries,
   listChannelShortVideoIds,
+  listChannelUploadEntries,
   listChannelUploadVideoIds,
+  orderEntriesOldestFirst,
+  selectChannelEntriesToAdd,
 } = require("../../lib/youtube");
 const {
   buildYouTubePosterFilename,
@@ -245,6 +249,11 @@ function projectChannelId(videos) {
   return chosen;
 }
 
+function youTubePublishedAtMs(value) {
+  const time = Date.parse(typeof value === "string" ? value : "");
+  return Number.isFinite(time) && time > 0 ? time : 0;
+}
+
 function videoYouTubeId(video) {
   const storedId = typeof video.youtubeVideoId === "string" ? video.youtubeVideoId.trim() : "";
   if (storedId) {
@@ -303,6 +312,10 @@ async function updateExistingVideoFromYouTube(video, details, overwriteText) {
   video.youtubeVideoId = videoId;
   if (details.youtubeChannelId) {
     video.youtubeChannelId = details.youtubeChannelId;
+  }
+  const publishedAt = youTubePublishedAtMs(details.publishedAt);
+  if (publishedAt) {
+    video.youtubePublishedAt = publishedAt;
   }
 
   const hasExistingLocalPoster = Boolean(
@@ -584,6 +597,470 @@ async function syncProjectYouTubeVideos(projectId, overwriteText) {
     videos: updatedVideos.map((video) => normalizeAdminChannelVideo(video)),
     message: messageParts.join(" "),
   };
+}
+
+function emptyAddCounts() {
+  return {
+    total: 0,
+    pending: 0,
+    waiting: 0,
+    downloading: 0,
+    added: 0,
+    failed: 0,
+  };
+}
+
+function recountAddRun(run) {
+  const counts = emptyAddCounts();
+  counts.total = run.videos.length;
+  run.videos.forEach((video) => {
+    if (Object.prototype.hasOwnProperty.call(counts, video.state)) {
+      counts[video.state] += 1;
+    }
+  });
+  run.counts = counts;
+}
+
+function snapshotAddRun(run) {
+  if (!run) {
+    return {
+      status: "idle",
+      message: "",
+      counts: emptyAddCounts(),
+      videos: [],
+    };
+  }
+
+  return {
+    status: run.status,
+    message: run.message || "",
+    counts: { ...run.counts },
+    videos: run.videos.map((video) => ({
+      videoId: video.videoId,
+      title: video.title,
+      thumbnailUrl: video.thumbnailUrl,
+      publishedAt: video.publishedAt,
+      state: video.state,
+      error: video.error || "",
+    })),
+  };
+}
+
+const projectYouTubeAddRuns = new Map();
+
+async function loadProjectYouTubeContext(projectId) {
+  const videos = await Video.find({ projectId }).sort({
+    season: 1,
+    episode: 1,
+    createdAt: -1,
+  });
+  const existingIds = new Set();
+  videos.forEach((video) => {
+    const videoId = videoYouTubeId(video);
+    if (videoId) {
+      existingIds.add(videoId);
+    }
+  });
+  return {
+    videos,
+    existingIds,
+    channelId: projectChannelId(videos),
+  };
+}
+
+async function listProjectChannelEntriesOldestFirst(channelId) {
+  const uploadEntries = await listChannelUploadEntries(channelId);
+  let longFormEntries = [];
+  let trustLongForm = true;
+  try {
+    longFormEntries = await listChannelLongFormEntries(channelId);
+  } catch {
+    trustLongForm = false;
+    longFormEntries = [];
+  }
+
+  let shortIds = [];
+  if (trustLongForm) {
+    try {
+      shortIds = await listChannelShortVideoIds(channelId);
+    } catch {
+      shortIds = [];
+    }
+  }
+
+  const selected = selectChannelEntriesToAdd(uploadEntries, longFormEntries, shortIds, {
+    trustLongForm,
+  });
+  return orderEntriesOldestFirst(selected, uploadEntries);
+}
+
+async function discoverProjectAdditions(channelId, existingIds) {
+  const ordered = await listProjectChannelEntriesOldestFirst(channelId);
+  return ordered.filter((entry) => !existingIds.has(entry.videoId));
+}
+
+async function reorderProjectVideosToYouTube(projectId) {
+  const videos = await Video.find({ projectId });
+  const channelId = projectChannelId(videos);
+  if (!channelId || videos.length === 0) {
+    return false;
+  }
+
+  const orderedEntries = await listProjectChannelEntriesOldestFirst(channelId);
+  const rank = new Map(orderedEntries.map((entry, index) => [entry.videoId, index]));
+  const publishedAtById = new Map(
+    orderedEntries.map((entry) => [entry.videoId, youTubePublishedAtMs(entry.publishedAt)])
+  );
+  const bySeason = new Map();
+
+  videos.forEach((video) => {
+    const season = Number(video.season) || 1;
+    if (!bySeason.has(season)) {
+      bySeason.set(season, []);
+    }
+    bySeason.get(season).push(video);
+  });
+
+  let changed = false;
+  for (const seasonVideos of bySeason.values()) {
+    const ranked = [];
+    const unranked = [];
+    seasonVideos.forEach((video) => {
+      const videoId = videoYouTubeId(video);
+      if (videoId && rank.has(videoId)) {
+        const publishedAt = publishedAtById.get(videoId) || 0;
+        if (publishedAt) {
+          video.youtubePublishedAt = publishedAt;
+        }
+        video.youtubeListOrder = rank.get(videoId) + 1;
+        ranked.push(video);
+      } else {
+        unranked.push(video);
+      }
+    });
+    ranked.sort(
+      (a, b) => rank.get(videoYouTubeId(a)) - rank.get(videoYouTubeId(b))
+    );
+    unranked.sort((a, b) => (Number(a.episode) || 0) - (Number(b.episode) || 0));
+    const ordered = [...ranked, ...unranked];
+    const alreadyOrdered = ordered.every(
+      (video, index) => Number(video.episode) === index + 1
+    );
+    if (alreadyOrdered) {
+      for (const video of ordered) {
+        if (
+          !video.isModified("youtubePublishedAt") &&
+          !video.isModified("youtubeListOrder")
+        ) {
+          continue;
+        }
+        changed = true;
+        await video.save();
+      }
+      continue;
+    }
+
+    changed = true;
+    for (let index = 0; index < ordered.length; index += 1) {
+      ordered[index].episode = 1000000 + index + 1;
+      await ordered[index].save();
+    }
+    for (let index = 0; index < ordered.length; index += 1) {
+      ordered[index].episode = index + 1;
+      await ordered[index].save();
+    }
+  }
+
+  return changed;
+}
+
+async function updateProjectFromYouTube(projectId) {
+  const { videos, existingIds } = await loadProjectYouTubeContext(projectId);
+
+  if (videos.length === 0) {
+    return {
+      syncedCount: 0,
+      failedCount: 0,
+      videos: [],
+      message: "No videos found in this project to update.",
+    };
+  }
+
+  let detailsById = new Map();
+  try {
+    const details = await fetchYouTubeVideosByIds([...existingIds]);
+    detailsById = new Map(
+      details.filter((item) => item.youtubeVideoId).map((item) => [item.youtubeVideoId, item])
+    );
+  } catch (error) {
+    detailsById = new Map();
+  }
+
+  let syncedCount = 0;
+  let failedCount = 0;
+  const errors = [];
+
+  for (const video of videos) {
+    const videoId = videoYouTubeId(video);
+    if (!videoId) {
+      failedCount += 1;
+      errors.push(`"${video.title}": URL is not a recognizable YouTube link.`);
+      continue;
+    }
+
+    try {
+      const details = detailsById.get(videoId) || (await fetchYouTubeVideoDetailsByUrlOrId(videoId));
+      await updateExistingVideoFromYouTube(video, details, false);
+      syncedCount += 1;
+    } catch (error) {
+      failedCount += 1;
+      errors.push(`"${video.title}": ${error.message}`);
+    }
+  }
+
+  let orderNote = "";
+  try {
+    const sorted = await reorderProjectVideosToYouTube(projectId);
+    if (sorted) {
+      orderNote = " Sorted oldest to newest to match YouTube.";
+    }
+  } catch (error) {
+    orderNote = ` Order was not changed (${error.message || "failed to read YouTube order"}).`;
+  }
+
+  const updatedVideos = await Video.find({ projectId }).sort({
+    season: 1,
+    episode: 1,
+    createdAt: -1,
+  });
+  const message = `${
+    failedCount === 0
+      ? `Updated ${syncedCount} video(s) from YouTube.`
+      : `Updated ${syncedCount} video(s), ${failedCount} skipped. ${errors[0] || ""}`.trim()
+  }${orderNote}`;
+
+  return {
+    syncedCount,
+    failedCount,
+    errors,
+    videos: updatedVideos.map((video) => normalizeAdminChannelVideo(video)),
+    message,
+  };
+}
+
+async function continueProjectYouTubeAdd(run) {
+  if (run.workerStarted) {
+    return;
+  }
+  run.workerStarted = true;
+
+  try {
+    const { videos, existingIds } = await loadProjectYouTubeContext(run.projectId);
+    const takeSlot = nextImportSlot(videos);
+    const queue = run.videos;
+
+    for (const item of queue) {
+      if (existingIds.has(item.videoId)) {
+        item.state = "added";
+        item.error = "";
+        recountAddRun(run);
+        continue;
+      }
+
+      try {
+        item.state = "waiting";
+        item.error = "";
+        recountAddRun(run);
+
+        const details = await fetchYouTubeVideoDetailsByUrlOrId(item.videoId);
+        const title = (details.title || item.title || item.videoId).trim();
+        if (!title) {
+          throw new Error("YouTube did not return details for this video.");
+        }
+        item.title = title;
+        if (details.thumbnailUrl) {
+          item.thumbnailUrl = details.thumbnailUrl;
+        }
+
+        item.state = "downloading";
+        recountAddRun(run);
+
+        let storedPoster = "";
+        try {
+          storedPoster = await saveYouTubePosterAsWebp(
+            details.thumbnailUrls,
+            buildYouTubePosterFilename(item.videoId)
+          );
+        } catch (error) {
+          item.state = "failed";
+          item.error = error.message || "Failed to download the poster.";
+          recountAddRun(run);
+          continue;
+        }
+
+        const { season, episode } = takeSlot();
+        try {
+          await Video.create({
+            title: title.slice(0, 180),
+            description: (details.description || "").trim() || title,
+            url: `https://www.youtube.com/watch?v=${item.videoId}`,
+            thumbnail: storedPoster,
+            projectId: run.projectId,
+            season,
+            episode,
+            isPublished: true,
+            tags: Array.isArray(details.tags) ? details.tags : [],
+            viewCount: details.viewCount,
+            likeCount: details.likeCount,
+            commentCount: details.commentCount,
+            appViewCount: 0,
+            localLikeCount: 0,
+            saveCount: 0,
+            duration: Math.max(0, Math.round(Number(details.duration) || 0)),
+            youtubeVideoId: item.videoId,
+            youtubeChannelId: details.youtubeChannelId || run.channelId || "",
+            youtubePublishedAt: youTubePublishedAtMs(
+              details.publishedAt || item.publishedAt
+            ),
+          });
+          existingIds.add(item.videoId);
+          item.state = "added";
+          item.error = "";
+        } catch (error) {
+          if (storedPoster) {
+            await removePosterIfUnused(storedPoster);
+          }
+          item.state = "failed";
+          item.error = error.message || "Failed to add this video.";
+        }
+        recountAddRun(run);
+      } catch (error) {
+        item.state = "failed";
+        item.error = error.message || "Failed to add this video.";
+        recountAddRun(run);
+      }
+    }
+
+    recountAddRun(run);
+    try {
+      await reorderProjectVideosToYouTube(run.projectId);
+    } catch (error) {
+      run.orderError = error.message || "failed to apply YouTube order";
+    }
+    run.status = "finished";
+    run.message = `YouTube add finished. ${run.counts.added} succeeded, ${run.counts.failed} failed.${
+      run.orderError ? ` Order was not changed (${run.orderError}).` : ""
+    }`;
+  } catch (error) {
+    run.status = "failed";
+    run.message = error.message || "Failed to add videos from YouTube.";
+  }
+}
+
+async function beginProjectYouTubeAdd(projectId, { wait = false } = {}) {
+  const key = String(projectId);
+  const current = projectYouTubeAddRuns.get(key);
+  if (current && (current.status === "preparing" || current.status === "running")) {
+    if (wait) {
+      while (
+        projectYouTubeAddRuns.get(key) &&
+        (projectYouTubeAddRuns.get(key).status === "preparing" ||
+          projectYouTubeAddRuns.get(key).status === "running")
+      ) {
+        const active = projectYouTubeAddRuns.get(key);
+        if (active.done) {
+          await active.done;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+    return snapshotAddRun(projectYouTubeAddRuns.get(key));
+  }
+
+  const run = {
+    projectId: key,
+    channelId: "",
+    status: "preparing",
+    message: "",
+    videos: [],
+    counts: emptyAddCounts(),
+    workerStarted: false,
+  };
+  projectYouTubeAddRuns.set(key, run);
+
+  try {
+    const { existingIds, channelId } = await loadProjectYouTubeContext(key);
+    if (!channelId) {
+      projectYouTubeAddRuns.delete(key);
+      throw fail(
+        400,
+        "This project has no YouTube channel id yet. Add one video from that channel first."
+      );
+    }
+
+    run.channelId = channelId;
+    const missing = await discoverProjectAdditions(channelId, existingIds);
+    if (missing.length === 0) {
+      run.status = "finished";
+      run.message = "No new videos found on this channel.";
+      recountAddRun(run);
+      return snapshotAddRun(run);
+    }
+
+    run.videos = missing.map((entry) => ({
+      videoId: entry.videoId,
+      title: entry.title || entry.videoId,
+      thumbnailUrl: entry.thumbnailUrl || "",
+      publishedAt: entry.publishedAt,
+      state: "pending",
+      error: "",
+    }));
+    run.status = "running";
+    recountAddRun(run);
+    run.done = continueProjectYouTubeAdd(run);
+    if (wait) {
+      await run.done;
+    } else {
+      void run.done;
+    }
+    return snapshotAddRun(run);
+  } catch (error) {
+    if (projectYouTubeAddRuns.get(key) === run) {
+      projectYouTubeAddRuns.delete(key);
+    }
+    throw error;
+  }
+}
+
+async function syncAllYouTubeProjects() {
+  const projectIds = await Video.distinct("projectId", {
+    youtubeChannelId: { $nin: [null, ""] },
+  });
+  const projects = await Project.find({ _id: { $in: projectIds } })
+    .sort({ name: 1 })
+    .select("name");
+
+  for (const project of projects) {
+    const projectId = project._id.toString();
+    const name = project.name || projectId;
+    try {
+      console.log(`[channel sync] Updating "${name}"`);
+      const updated = await updateProjectFromYouTube(projectId);
+      console.log(`[channel sync] ${updated.message}`);
+      console.log(`[channel sync] Adding "${name}"`);
+      const added = await beginProjectYouTubeAdd(projectId, { wait: true });
+      console.log(`[channel sync] ${added.message || "Add finished."}`);
+    } catch (error) {
+      console.error(`[channel sync] Failed "${name}":`, error.message || error);
+    }
+  }
+
+  return projects.length;
+}
+
+function getProjectYouTubeAddRun(projectId) {
+  return snapshotAddRun(projectYouTubeAddRuns.get(String(projectId)));
 }
 
 async function listChannelProjects(admin) {
@@ -921,6 +1398,10 @@ module.exports = {
   disconnectYouTubeChannel,
   fetchYouTubeVideoDetails,
   syncProjectYouTubeVideos,
+  updateProjectFromYouTube,
+  beginProjectYouTubeAdd,
+  syncAllYouTubeProjects,
+  getProjectYouTubeAddRun,
   listChannelProjects,
   listProjectVideos,
   listProjectBreakdowns,

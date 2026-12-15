@@ -30,7 +30,10 @@ const {
   listPublicVideos,
   startYouTubeOAuth,
   storeIncomingVideoPoster,
+  beginProjectYouTubeAdd,
+  getProjectYouTubeAddRun,
   syncProjectYouTubeVideos,
+  updateProjectFromYouTube,
   updateProjectCatalogue,
   updateProjectVideo,
 } = require('./channel.service');
@@ -202,6 +205,36 @@ router.post(
     return res
       .status(200)
       .json(await syncProjectYouTubeVideos(req.params.projectId, overwriteText));
+  }
+);
+
+router.post(
+  '/channels/projects/:projectId/videos/update-youtube',
+  authenticateAdmin,
+  requireTabPermission('channels', 'update'),
+  requireChannelProjectAccess,
+  async (req, res) => {
+    return res.status(200).json(await updateProjectFromYouTube(req.params.projectId));
+  }
+);
+
+router.post(
+  '/channels/projects/:projectId/videos/add-youtube',
+  authenticateAdmin,
+  requireTabPermission('channels', 'update'),
+  requireChannelProjectAccess,
+  async (req, res) => {
+    return res.status(200).json(await beginProjectYouTubeAdd(req.params.projectId));
+  }
+);
+
+router.get(
+  '/channels/projects/:projectId/videos/add-youtube',
+  authenticateAdmin,
+  requireTabPermission('channels', 'update'),
+  requireChannelProjectAccess,
+  async (req, res) => {
+    return res.status(200).json(getProjectYouTubeAddRun(req.params.projectId));
   }
 );
 

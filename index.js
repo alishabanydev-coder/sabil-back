@@ -20,8 +20,10 @@ const startServer = async () => {
       console.log(`Server running on ${HOST}:${PORT}`);
       const { startTelegramBot } = require('./lib/telegramBot');
       const { startYtReportScheduler } = require('./lib/ytReport/scheduler');
+      const { startChannelSyncScheduler } = require('./lib/channelSync/scheduler');
       startTelegramBot();
       startYtReportScheduler();
+      startChannelSyncScheduler();
     });
   } catch (error) {
     console.error('Failed to start server:', error.message);

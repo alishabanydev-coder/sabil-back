@@ -113,6 +113,18 @@ const videoSchema = new Schema(
       trim: true,
       index: true,
     },
+    youtubePublishedAt: {
+      type: Number,
+      default: 0,
+      min: 0,
+      index: true,
+    },
+    youtubeListOrder: {
+      type: Number,
+      default: 0,
+      min: 0,
+      index: true,
+    },
   },
   schemaOptions
 );
