@@ -32,6 +32,7 @@ const {
   storeIncomingVideoPoster,
   beginProjectYouTubeAdd,
   getProjectYouTubeAddRun,
+  setProjectYouTubeAutoSync,
   syncProjectYouTubeVideos,
   updateProjectFromYouTube,
   updateProjectCatalogue,
@@ -51,6 +52,22 @@ const uploadCatalogueImage = createImageUpload({
   field: 'image',
   invalidTypeMessage: 'Catalogue image must be an image file.',
 });
+
+const YOUTUBE_AUTO_SYNC_MODES = new Set(['off', 'add', 'update', 'both']);
+
+function parseYouTubeAutoSyncMode(body) {
+  const mode = body?.youtubeAutoSyncMode;
+  if (typeof mode === 'string' && YOUTUBE_AUTO_SYNC_MODES.has(mode)) {
+    return mode;
+  }
+
+  const enabled = parseOptionalBoolean(body?.youtubeAutoSync);
+  if (enabled === undefined) {
+    return undefined;
+  }
+
+  return enabled ? 'both' : 'off';
+}
 
 function reject(res, message) {
   return res.status(400).json({ message });
@@ -244,6 +261,25 @@ router.get(
   requireTabPermission('channels', 'read'),
   async (req, res) => {
     return res.status(200).json({ projects: await listChannelProjects(req.admin) });
+  }
+);
+
+router.patch(
+  '/channels/projects/:projectId/youtube-auto-sync',
+  authenticateAdmin,
+  requireTabPermission('channels', 'update'),
+  requireChannelProjectAccess,
+  async (req, res) => {
+    const mode = parseYouTubeAutoSyncMode(req.body);
+    if (!mode) {
+      return res.status(400).json({
+        message: 'youtubeAutoSyncMode must be off, add, update, or both.',
+      });
+    }
+
+    return res.status(200).json({
+      project: await setProjectYouTubeAutoSync(req.params.projectId, mode),
+    });
   }
 );
 

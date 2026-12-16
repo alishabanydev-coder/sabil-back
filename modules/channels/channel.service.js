@@ -1037,26 +1037,56 @@ async function syncAllYouTubeProjects() {
   const projectIds = await Video.distinct("projectId", {
     youtubeChannelId: { $nin: [null, ""] },
   });
-  const projects = await Project.find({ _id: { $in: projectIds } })
+  const projects = await Project.find({
+    _id: { $in: projectIds },
+    youtubeAutoSync: true,
+  })
     .sort({ name: 1 })
-    .select("name");
+    .select("name youtubeAutoSync youtubeAutoSyncMode");
 
   for (const project of projects) {
     const projectId = project._id.toString();
     const name = project.name || projectId;
+    const mode = resolveYouTubeAutoSyncMode(project);
     try {
-      console.log(`[channel sync] Updating "${name}"`);
-      const updated = await updateProjectFromYouTube(projectId);
-      console.log(`[channel sync] ${updated.message}`);
-      console.log(`[channel sync] Adding "${name}"`);
-      const added = await beginProjectYouTubeAdd(projectId, { wait: true });
-      console.log(`[channel sync] ${added.message || "Add finished."}`);
+      if (mode === "update" || mode === "both") {
+        console.log(`[channel sync] Updating "${name}"`);
+        const updated = await updateProjectFromYouTube(projectId);
+        console.log(`[channel sync] ${updated.message}`);
+      }
+      if (mode === "add" || mode === "both") {
+        console.log(`[channel sync] Adding "${name}"`);
+        const added = await beginProjectYouTubeAdd(projectId, { wait: true });
+        console.log(`[channel sync] ${added.message || "Add finished."}`);
+      }
     } catch (error) {
       console.error(`[channel sync] Failed "${name}":`, error.message || error);
     }
   }
 
   return projects.length;
+}
+
+function resolveYouTubeAutoSyncMode(project) {
+  const mode = project?.youtubeAutoSyncMode;
+  if (mode === "off" || mode === "add" || mode === "update" || mode === "both") {
+    return mode;
+  }
+
+  return project?.youtubeAutoSync ? "both" : "off";
+}
+
+async function setProjectYouTubeAutoSync(projectId, mode) {
+  const project = await Project.findById(projectId);
+  if (!project) {
+    throw fail(404, "Project not found.");
+  }
+
+  project.youtubeAutoSync = mode !== "off";
+  project.youtubeAutoSyncMode = mode;
+  await project.save();
+
+  return normalizeProjectAsset(project.toObject());
 }
 
 function getProjectYouTubeAddRun(projectId) {
@@ -1401,6 +1431,7 @@ module.exports = {
   updateProjectFromYouTube,
   beginProjectYouTubeAdd,
   syncAllYouTubeProjects,
+  setProjectYouTubeAutoSync,
   getProjectYouTubeAddRun,
   listChannelProjects,
   listProjectVideos,

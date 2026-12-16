@@ -59,6 +59,15 @@ const projectSchema = new Schema(
       type: [{ type: Schema.Types.ObjectId, ref: 'Video' }],
       default: [],
     },
+    youtubeAutoSync: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    youtubeAutoSyncMode: {
+      type: String,
+      enum: ['off', 'add', 'update', 'both'],
+    },
   },
   schemaOptions
 );
