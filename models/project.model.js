@@ -1,4 +1,4 @@
-const mongoose = require('mongoose');
+const mongoose = require("mongoose");
 
 const { Schema } = mongoose;
 
@@ -56,7 +56,7 @@ const projectSchema = new Schema(
       default: [],
     },
     featuredVideoIds: {
-      type: [{ type: Schema.Types.ObjectId, ref: 'Video' }],
+      type: [{ type: Schema.Types.ObjectId, ref: "Video" }],
       default: [],
     },
     youtubeAutoSync: {
@@ -66,7 +66,13 @@ const projectSchema = new Schema(
     },
     youtubeAutoSyncMode: {
       type: String,
-      enum: ['off', 'add', 'update', 'both'],
+      enum: ["off", "add", "update", "both"],
+    },
+    youtubeChannelId: { type: String, default: "", trim: true },
+    displayMode: {
+      type: String,
+      enum: ["videos", "playlists"],
+      default: "videos",
     },
   },
   schemaOptions
@@ -75,4 +81,4 @@ const projectSchema = new Schema(
 projectSchema.index({ name: 1 });
 projectSchema.index({ showInHomepage: 1, homepageOrder: 1, createdAt: -1 });
 
-module.exports = mongoose.model('Project', projectSchema);
+module.exports = mongoose.model("Project", projectSchema);

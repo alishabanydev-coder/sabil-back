@@ -105,7 +105,7 @@ const videoSchema = new Schema(
       type: String,
       default: "",
       trim: true,
-      index: true,
+      index: false,
     },
     youtubeChannelId: {
       type: String,
@@ -129,8 +129,12 @@ const videoSchema = new Schema(
   schemaOptions
 );
 
-videoSchema.index({ projectId: 1, season: 1, episode: 1 }, { unique: true });
 videoSchema.index({ title: 1 });
 videoSchema.index({ showInHomepage: 1, homepageOrder: 1, createdAt: -1 });
+videoSchema.index({ projectId: 1, season: 1, episode: 1 });
+videoSchema.index(
+  { youtubeVideoId: 1 },
+  { unique: true, partialFilterExpression: { youtubeVideoId: { $gt: "" } } }
+);
 
 module.exports = mongoose.model("Video", videoSchema);
